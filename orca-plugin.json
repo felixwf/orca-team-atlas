@@ -1,0 +1,48 @@
+{
+  "manifestVersion": 2,
+  "id": "team-atlas",
+  "name": "协作星图 · Team Atlas",
+  "version": "1.0.0",
+  "description": "在本机查看 Orca 项目、Bot 交接、任务执行位置、交付成果和模型用量。",
+  "license": "MIT",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "协作星图的虚构项目演示，展示参与角色和加权阶段进度"
+  },
+  "screenshots": [
+    {
+      "path": "assets/preview.png",
+      "alt": "用虚构数据展示团队关系、项目加权进度和按角色分行的交接时序",
+      "caption": "按项目切换协作网络、交付进展和用量。图中均为演示数据。"
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.318"
+  },
+  "execution": "trusted-worker",
+  "main": "worker.mjs",
+  "pluginApi": 1,
+  "contributes": {
+    "panels": [
+      {
+        "id": "team-atlas",
+        "title": "协作星图 · Team Atlas",
+        "icon": {
+          "path": "M14 5a2 2 0 1 1-4 0 2 2 0 1 1 4 0M6 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0M22 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0M5 15l6-8m2 0 6 8M6 17h12M12 10v4m-2-2h4"
+        },
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ]
+}

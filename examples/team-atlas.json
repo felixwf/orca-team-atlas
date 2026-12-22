@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "stages": [
+    { "name": "概念验证", "weight": 20, "progress": 100, "owner": "青岚" },
+    { "name": "信息结构", "weight": 20, "progress": 100, "owner": "Luna" },
+    { "name": "视觉原型", "weight": 40, "progress": 70, "owner": "Milo", "state": "active", "files": [
+      { "path": "design/prototype.pdf", "version": "v3", "progress": 80 },
+      { "path": "design/notes.md", "version": "v3" }
+    ] },
+    { "name": "体验测试", "weight": 20, "progress": 0, "owner": "一墨", "state": "planned" }
+  ]
+}
