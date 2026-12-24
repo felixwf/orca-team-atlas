@@ -51,6 +51,7 @@ function fixture({write=true}={}){
     return {[k]:structuredClone(raw[k])}
   }
   const deps={
+    query,
     collect:(h,s)=>collect(h,s,query),
     open:(h,t)=>openTarget(h,t,query),
     async turnLinks(){requests.push('turns');return []},
@@ -188,6 +189,53 @@ test('Navigation requires workspace write and user preference. Unknown routes ca
       assert.deepEqual(await f.api.navigate({ref}),denied)
     assert.deepEqual(f.actions,[])
   }
+})
+
+test('Folders created or removed during use trigger a new snapshot and preserve the surviving workspace',async()=>{
+  const f=fixture(),before=await f.api.snapshot()
+  const extra={...project('fog-c',3),displayName:'Fog 1',path:f.raw.worktrees[0].path}
+  f.raw.worktrees.push(extra)
+  f.context.workspaceId=extra.worktreeId
+  assert.deepEqual(await f.api.follow(),{project:null,refresh:true})
+  const after=await f.api.snapshot()
+  assert.equal(after.projects.length,3)
+  assert.equal(after.projects[0].id,before.projects[0].id)
+  assert.notEqual(after.projects[0].name,after.projects[2].name)
+  assert.deepEqual(await f.api.follow(),{project:after.projects[2].id})
+  f.raw.worktrees.pop()
+  f.context.workspaceId='worktree:fog-a'
+  assert.deepEqual(await f.api.follow(),{project:null,refresh:true})
+  assert.equal((await f.api.snapshot()).projects.length,2)
+  assert.deepEqual(await f.api.follow(),{project:before.projects[0].id})
+  assert.deepEqual(f.actions,[])
+})
+
+test('Two main branches follow verified local identities without publishing selectors or paths',async()=>{
+  const f=fixture()
+  for(const [i,w] of f.raw.worktrees.entries()){
+    const identity='wt2:local:'+sid(70+i)
+    Object.assign(w,{displayName:'main',repo:i?'Meadow':'Cirrus',isMainWorktree:true,
+      identity:{key:identity},address:{environment:'local',worktree:'identity:'+identity}})
+  }
+  const previous=f.orca.host.call
+  f.orca.host.call=async(method,args)=>method==='workspace.list'
+    ? {workspaces:f.raw.worktrees.map(w=>({id:'worktree:'+w.address.worktree,hostId:'local',name:'main',path:w.path}))}
+    : previous(method,args)
+  const v=await f.api.snapshot()
+  assert.deepEqual(v.projects.map(p=>p.name),['Cirrus','Meadow'])
+  assert.doesNotMatch(JSON.stringify(v),/wt2:local|fog-[ab]|virtual/)
+  f.context.workspaceId='worktree:'+f.raw.worktrees[1].identity.key
+  assert.deepEqual(await f.api.follow(),{project:v.projects[1].id})
+  assert.deepEqual(await f.api.navigate({ref:v.projects[1].ref}),{ok:true})
+  assert.equal(f.actions[0][1].workspaceId,'worktree:'+f.raw.worktrees[1].address.worktree)
+  delete f.context.workspaceId
+  assert.deepEqual(await f.api.follow(),{project:v.projects[0].id})
+  f.raw.worktrees[1].isActive=true
+  assert.deepEqual(await f.api.follow(),{project:null})
+  assert.equal((await f.api.snapshot()).active,null)
+  f.raw.worktrees[0].isActive=false
+  f.context.hostId='remote'
+  assert.deepEqual(await f.api.follow(),{project:null})
 })
 
 test('Bot, project and event links are resolved by the worker and revalidated on every click',async()=>{

@@ -1,4 +1,4 @@
-import {collect,openTarget,strip} from './lib/local.mjs'
+import {collect,openTarget,workspaceIndex,followProject} from './lib/local.mjs'
 import {build} from './lib/graph.mjs'
 import {turnLinks} from './lib/turn-links.mjs'
 import {outputs,updateArchive} from './lib/outputs.mjs'
@@ -60,7 +60,7 @@ export function service(orca,deps={}){
       }catch{view.flags.push('storage')}
     }
     if(settings.mask)privateLabels(view)
-    current={view,refs,routes:graph.routes,workspaces:graph.workspaces}
+    current={view,refs,routes:graph.routes,index:workspaceIndex(raw,graph.workspaces)}
     return view
   }
   async function save(input){
@@ -102,8 +102,9 @@ export function service(orca,deps={}){
     snapshot:serial(async()=>{try{return await state()}catch{current=null;return {ok:false}}}),configure:serial(save),
     follow:async()=>{
       try{
-        const context=await orca.host.call('workspace.readContext',{})
-        return {project:current?.workspaces.get(strip(context?.workspaceId))?.id||null}
+        const snapshot=current
+        const result=await followProject(orca.host,snapshot?.index,deps.query)
+        return current===snapshot?result:{project:null}
       }catch{return {project:null}}
     },
     navigate:async input=>{

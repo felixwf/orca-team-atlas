@@ -5,7 +5,7 @@ const app=$('app'),pop=$('pop'),toast=$('toast')
 const connected=typeof window.orca?.plugin?.request==='function'
 const request=(op,input={})=>window.orca.plugin.request(op,input,{timeoutMs:40000})
 let demo=!connected,source=null,project,selection,follow=true,busy=false,real=false,zoom=1,menu,lastToast
-let charts,dirty=false,focused,resize,followTimer,updated,epoch=0
+let charts,dirty=false,refreshList=false,focused,resize,followTimer,updated,epoch=0
 const getPerson=id=>source.people.find(a=>a.id===id)
 const getProject=id=>source.projects.find(a=>a.id===id)
 const who=id=>getPerson(id)?.name||'未指定'
@@ -468,6 +468,7 @@ function options(e){
 }
 async function save(input){
   if(demo||busy){tell('请稍后重试');return}
+  epoch++
   busy=true
   const reopen=input.settings&&pop.getAttribute('aria-label')==='本机设置'
   const previous=pop.querySelector('.popbody')?.scrollTop||0
@@ -482,6 +483,7 @@ async function save(input){
 }
 function switchTo(id,navigate=true){
   if(busy){tell('正在读取数据，请稍候');return}
+  epoch++
   close()
   selection=id;zoom=1
   follow=!!id&&(!navigate||!!(source.settings.navigate&&source.canNavigate&&!source.settings.mask))
@@ -490,6 +492,8 @@ function switchTo(id,navigate=true){
 }
 function toggleDemo(){
   if(!connected||busy)return
+  clearTimeout(followTimer)
+  dirty=refreshList=false
   epoch++;close()
   demo=!demo;source=null;selection=undefined;follow=true;zoom=1
   reload()
@@ -512,10 +516,11 @@ function render(){
   const nav=div(app,'row nav')
   select(nav,'切换项目',[['','全部工作区'],...view.projects.map(p=>[p.id,p.name])],selection,id=>switchTo(id))
   if(!demo){
-    const btn=action(nav,'跟随',async()=>{
+    const btn=action(nav,'跟随',()=>{
+      epoch++
       follow=!follow
-      if(follow)await sync()
       render()
+      if(follow)void sync()
     },'segment','跟随当前工作区')
     btn.setAttribute('aria-pressed',String(follow))
   }
@@ -541,8 +546,15 @@ function render(){
   redraw()
   div(app,'foot','本机视图  ·  '+(demo?'虚构数据':clock(updated)+' 更新  ·  每 30 秒刷新'))
 }
-async function reload(){
+// A background refresh cannot dismiss details, change an open preview or
+// replace a picker while the user is choosing an entry.
+function interacting(){
+  return !pop.hidden||window.atlasReader.isOpen()||document.activeElement?.tagName==='SELECT'
+}
+async function reload(reconciling=false){
   if(busy||window.atlasReader.isOpen())return
+  epoch++
+  refreshList=false
   close()
   const lane=app.querySelector('.viewport')
   const left=lane?.scrollLeft,nearEnd=lane&&lane.scrollLeft+lane.clientWidth>lane.scrollWidth-5
@@ -551,32 +563,41 @@ async function reload(){
   try{
     const view=demo?window.makeAtlasDemo():await request('snapshot')
     if(!Array.isArray(view?.projects))throw Error()
+    if(source&&interacting()){dirty=refreshList=true;return}
     source=view
-    if(selection===undefined||selection&&!getProject(selection))selection=view.active||view.projects[0]?.id||''
+    if(selection===undefined||selection&&!getProject(selection)){
+      selection=follow?(view.active||view.projects[0]?.id||''):''
+    }else if(follow&&view.active&&getProject(view.active))selection=view.active
+    if(old!==selection)zoom=1
     updated=Date.now()
     render()
     const area=app.querySelector('.viewport')
     if(old===selection&&area&&left!=null&&!nearEnd)area.scrollLeft=left
     if(old===selection)window.scrollTo(0,top)
   }catch{
+    if(source&&interacting()){dirty=refreshList=true;return}
     source=charts=null;app.replaceChildren()
     note(app,'无法读取本机数据，请检查 Orca 连接和插件权限。')
     action(app,'重新读取',()=>reload(),'primary')
     if(connected)action(app,'查看演示',toggleDemo,'soft')
   }finally{busy=false;app.removeAttribute('aria-busy')}
-  if(follow&&!demo&&source)sync()
+  if(!demo&&source&&(follow||dirty))void sync(!reconciling||dirty)
 }
-async function sync(){
-  if(demo||!source||!follow)return
-  if(busy||!pop.hidden||window.atlasReader.isOpen()){dirty=true;return}
-  const key=epoch
+async function sync(canReload=true){
+  if(demo)return
+  if(busy||document.hidden||interacting()){dirty=true;return}
+  if(!source)return
+  dirty=false
+  if(refreshList)return reload(true)
+  const key=++epoch
   try{
     const result=await request('follow')
-    if(!follow||key!==epoch||demo||busy||!source)return
-    if(result?.project&&selection!==result.project&&getProject(result.project)){
-      if(!pop.hidden||window.atlasReader.isOpen())dirty=true
-      else switchTo(result.project,false)
-    }
+    if(key!==epoch||demo||busy||!source)return
+    if(document.hidden||interacting()){dirty=true;return}
+    // Resolve a newly focused workspace against a fresh snapshot once.
+    // A persistent unknown/remote focus must never cause a reload loop.
+    if(canReload&&(result?.refresh===true||result?.project&&!getProject(result.project)))return reload(true)
+    if(follow&&result?.project&&selection!==result.project&&getProject(result.project))switchTo(result.project,false)
   }catch{}
 }
 document.addEventListener('pointerdown',e=>{
@@ -600,13 +621,18 @@ window.addEventListener('resize',()=>{
     redraw()
   },120)
 })
-try{window.orca?.on?.('workspace.changed',()=>{
-  clearTimeout(followTimer)
-  followTimer=setTimeout(sync,180)
-})}catch{}
-setInterval(()=>{if(dirty&&pop.hidden&&!document.hidden&&!busy){dirty=false;sync()}},1200)
+for(const event of ['workspace.changed','workspace.created','workspace.removed']){
+  try{window.orca?.on?.(event,()=>{
+    if(demo)return
+    epoch++
+    if(event!=='workspace.changed')refreshList=true
+    clearTimeout(followTimer)
+    followTimer=setTimeout(()=>sync(),180)
+  })}catch{}
+}
+setInterval(()=>{if(dirty&&!document.hidden&&!busy&&!interacting())void sync()},1200)
 setInterval(()=>{
-  if(!demo&&pop.hidden&&!document.hidden&&!busy&&!window.atlasReader.isOpen()&&document.activeElement?.tagName!=='SELECT')reload()
+  if(!demo&&!document.hidden&&!busy&&!interacting())reload()
 },30000)
 reload()
 })()
