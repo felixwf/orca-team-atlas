@@ -112,6 +112,9 @@ h4{margin:16px 0 5px;font-size:12px;color:var(--dim)}
 .portion{margin-top:14px}
 .file{background:color-mix(in srgb,var(--blue) var(--shade),var(--card));margin:6px 0;padding:9px}
 .file.latest{border-left:3px solid var(--blue)}
+.file.archived{background:var(--muted);border-radius:9px;color:var(--dim)}
+.file.archived .badge{background:var(--card);color:var(--dim)}
+.profile{margin:14px 0 5px}
 .paper{display:grid;place-items:center;width:33px;height:40px;border-radius:4px 9px 4px 4px;color:var(--blue);background:var(--card);font-size:10px;font-weight:700}
 @media(max-width:390px){main{padding:6px}.row{gap:5px}.panel:not(.mesh){padding:10px}.bar{padding:0}.node strong{font-size:11px}.time .segment,.usage,.warn,.nav button{padding:4px 6px;font-size:11px}.percent{font-size:22px}.names{width:106px}.nav select{flex-basis:97px}.stage{min-width:74px;padding:7px 5px}}
 

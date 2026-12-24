@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "team-atlas",
   "name": "协作星图 · Team Atlas",
-  "version": "1.0.1",
+  "version": "1.11.0",
   "description": "在本机查看 Orca 项目、Bot 交接、任务执行位置、交付成果和模型用量。",
   "license": "MIT",
   "cover": {

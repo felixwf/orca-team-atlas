@@ -6,6 +6,7 @@ const connected=typeof window.orca?.plugin?.request==='function'
 const request=(op,input={})=>window.orca.plugin.request(op,input,{timeoutMs:40000})
 let demo=!connected,source=null,project,selection,follow=true,busy=false,real=false,zoom=1,menu,lastToast
 let charts,dirty=false,refreshList=false,focused,resize,followTimer,updated,epoch=0
+let scaleSave=0
 const getPerson=id=>source.people.find(a=>a.id===id)
 const getProject=id=>source.projects.find(a=>a.id===id)
 const who=id=>getPerson(id)?.name||'未指定'
@@ -106,25 +107,42 @@ async function go(ref){
 }
 function files(p,items){
   if(!items.length)return
-  el(p,'h4','','成果 · 按修改时间')
+  const ordered=[...items].sort((a,b)=>b.at-a.at)
+  const newest=ordered.find(f=>!f.unavailable&&f.kind!=='folder')
+  el(p,'h4','','成果 · 从新到旧')
   const versions=new Map()
-  for(const f of items){
+  const multiple=new Set(),series=new Map()
+  for(const f of ordered)if(f.series&&!f.unavailable&&!series.has(f.series))series.set(f.series,f.id)
+  for(const f of ordered)if(f.series&&series.has(f.series)&&series.get(f.series)!==f.id)multiple.add(f.series)
+  for(const f of ordered){
     const key=f.revision||String(Math.floor(f.at/1800000))
-    if(!versions.has(key))versions.set(key,versions.size)
+    if(!f.unavailable&&!versions.has(key))versions.set(key,versions.size)
     const index=versions.get(key)
-    const x=action(p,'',e=>{
+    const readOnly=f.unavailable||f.kind==='folder'
+    const x=readOnly?div(p,'file archived'):action(p,'',e=>{
       if(demo)return tell('演示使用虚构文件，不读取磁盘')
       if(source.settings.mask)return tell('匿名模式下已停用预览')
       window.atlasReader.open(f,e.currentTarget)
     },'file','预览 '+f.name)
-    x.style.setProperty('--shade',Math.max(4,18-index*5)+'%')
-    if(!index)x.classList.add('latest')
-    el(x,'span','paper',f.kind.toUpperCase().slice(0,4))
+    if(!readOnly){
+      x.style.setProperty('--shade',Math.max(4,18-index*5)+'%')
+      if(!index)x.classList.add('latest')
+    }
+    el(x,'span','paper',f.kind==='folder'?'目录':String(f.kind||'FILE').toUpperCase().slice(0,4))
     const text=div(x,'grow')
     el(text,'strong','',f.name)
-    div(text,'small',[f.revision,clock(f.at,true),f.progress!=null?fraction(f.progress):''].filter(Boolean).join(' · '))
-    if(f.progress!=null&&f.progress<100)progress(text,f.progress)
-    if(items[0]===f)el(x,'span','badge','最新')
+    const status=f.unavailable?'':({working:'制作中',ready:'待验收',blocked:'受阻'})[f.state]
+    const parts=[f.revision,clock(f.at,true),status,f.progress!=null?fraction(f.progress):'']
+    div(text,'small',parts.filter(Boolean).join(' · '))
+    if(!f.unavailable&&f.progress!=null&&f.progress<100)progress(text,f.progress)
+    if(readOnly){
+      const reason=f.unavailable?'原件不可用，仅保留记录':'目录仅显示记录'
+      x.title=reason
+      x.oncontextmenu=e=>{e.preventDefault();tell(reason)}
+      el(x,'span','badge',f.unavailable?'已归档':'仅记录')
+      continue
+    }
+    if(newest===f||multiple.has(f.series)&&series.get(f.series)===f.id)el(x,'span','badge','最新')
     x.oncontextmenu=e=>{
       e.preventDefault()
       if(demo||source.settings.mask)return tell('演示或匿名模式下已停用定位')
@@ -198,7 +216,8 @@ function actorInfo(e,a,p=project,ref){
 function stageInfo(e,s){
   show(e,s.name,x=>{
     const tag=div(x,'row')
-    el(tag,'strong','grow',s.actor?who(s.actor):s.owner||'待分配')
+    const owners=Array.isArray(s.owners)?s.owners.filter(getPerson).map(who):[]
+    el(tag,'strong','grow',owners.join('、')||(s.actor?who(s.actor):s.owner||'待分配'))
     el(tag,'span','badge '+s.state,state(s.state))
     note(x,(s.weight?'权重 '+s.weight+' · ':'')+(s.progress==null?'暂无进度':fraction(s.progress)))
     if(s.progress!=null)progress(x,s.progress)
@@ -284,7 +303,22 @@ function history(box,actors,events){
   const top=div(box,'row')
   el(top,'h3','grow','协作时序')
   for(const [v,label] of [[false,'等距'],[true,'真实时间']]){
-    const x=action(top,label,()=>{real=v;zoom=1;redraw()},'segment')
+    const x=action(top,label,async()=>{
+      if(v===real||busy)return
+      real=v
+      box.replaceChildren()
+      history(box,actors,events)
+      box.querySelector('.segment[aria-pressed=true]')?.focus({preventScroll:true})
+      if(demo)return
+      const stamp=++scaleSave
+      try{
+        const result=await request('configure',{settings:{realtime:v}})
+        if(!result?.ok)throw Error()
+        if(!demo&&stamp===scaleSave&&source)source.settings.realtime=v
+      }catch{
+        if(!demo&&stamp===scaleSave)tell('时间轴已切换，偏好未保存')
+      }
+    },'segment')
     x.setAttribute('aria-pressed',String(v===real))
   }
   action(top,'1×',()=>{zoom=1;redraw()},'icon','重置缩放')
@@ -437,13 +471,24 @@ function options(e){
   show(e,'本机设置',x=>{
     action(x,demo?'返回本机视图':'查看虚构演示',()=>{if(connected)toggleDemo();else tell('请在 Orca 中加载插件以连接本机数据')},'soft')
     if(demo){note(x,'此视图仅使用内置样例，已停用本机读写和跳转。');return}
-    note(x,'以下选项只保存在当前插件中。使用本机受信任进程，不上传项目数据。')
+    const profile=source.profile
+    const info=div(x,'row profile')
+    el(info,'strong','grow',source.flags.includes('profile')?'本机资料待核对':profile?.enabled?'独立配置已载入':profile?'独立配置未启用':'默认配置')
+    if(source.version)el(info,'span','badge','v'+source.version)
+    if(profile?.enabled&&!source.settings.mask&&source.settings.imports){
+      const counts=[]
+      if(source.settings.plans&&Number.isSafeInteger(profile.plans))counts.push(profile.plans+' 份计划')
+      if(source.settings.files&&Number.isSafeInteger(profile.artifacts))counts.push(profile.artifacts+' 条成果记录')
+      if(counts.length)note(x,'本机导入 · '+counts.join(' · '))
+    }
+    note(x,'偏好保存在当前插件中。项目资料仅在本机处理。')
     for(const [key,title,info] of [
       ['mask','匿名展示','隐藏名称并停用文件打开和对话跳转。时间、数量、关系仍可见。'],
       ['navigate','点击联动','点击项目或成员时打开对应工作区或已有对话。'],
       ['activity','协作记录','读取本机事项、会话索引、交接和调度记录。'],
       ['turns','跨会话归属','核对本机 Orca 回合时间与交接回执。'],
       ['usage','用量估算','读取本机模型计量记录和日志，按已确认回合计算。'],
+      ...(profile?[['imports','导入本机资料','按下方开关显示独立配置中的计划和成果。关闭后保留原始资料。']]:[]),
       ['plans','项目计划','读取各项目根目录的 team-atlas.json。'],
       ['files','成果文件','核对事项和计划引用的文件，可预览或在 Finder 中显示。'],
       ['archive','自动归档','保留已完成事项的标识和时间，最长 90 天。关闭即清除。']
@@ -461,7 +506,7 @@ function options(e){
     if(!source.canNavigate)note(x,'尚未获得工作区写入权限，点击仅查看详情。')
     if(project&&!source.settings.mask)note(x,'当前计划的项目键 · '+project.id)
     action(x,'重置设置、归属与归档',ev=>show(ev,'清除插件本机记录？',body=>{
-      note(body,'将清除偏好、手动归属和归档索引，保留原始项目和会话。')
+      note(body,'将清除偏好、手动归属和插件归档索引。原始项目、会话和外部配置文件均保留。')
       action(body,'确认重置',()=>save({reset:true}),'soft')
     }),'item')
   })
@@ -495,7 +540,7 @@ function toggleDemo(){
   clearTimeout(followTimer)
   dirty=refreshList=false
   epoch++;close()
-  demo=!demo;source=null;selection=undefined;follow=true;zoom=1
+  demo=!demo;source=null;selection=undefined;follow=true;zoom=1;real=false
   reload()
 }
 function render(){
@@ -533,7 +578,7 @@ function render(){
     }),cls)
   }
   if(view.flags.length)action(app,'部分数据不可用 · 查看原因',e=>show(e,'数据范围',x=>{
-    for(const f of view.flags)note(x,({partial:'已达本次读取上限。',storage:'无法更新插件存储。',ambiguous:'存在同名 Bot，已跳过不明确的查询。',worktrees:'未读取到 Orca CLI 工作区，请检查安装位置。',bots:'未读取到 Bot 清单。'})[f]||'部分协作记录暂时不可用。')
+    for(const f of view.flags)note(x,({profile:'部分本机资料无法导入。请检查独立配置和数据文件的格式、权限与项目归属。',partial:'已达本次读取上限。',storage:'无法更新插件存储。',ambiguous:'存在同名 Bot，已跳过不明确的查询。',worktrees:'未读取到 Orca CLI 工作区，请检查安装位置。',bots:'未读取到 Bot 清单。'})[f]||'部分协作记录暂时不可用。')
   }),'warn')
   if(!view.settings.activity){
     const splash=div(app,'welcome')
@@ -565,6 +610,7 @@ async function reload(reconciling=false){
     if(!Array.isArray(view?.projects))throw Error()
     if(source&&interacting()){dirty=refreshList=true;return}
     source=view
+    if(!demo)real=view.settings.realtime===true
     if(selection===undefined||selection&&!getProject(selection)){
       selection=follow?(view.active||view.projects[0]?.id||''):''
     }else if(follow&&view.active&&getProject(view.active))selection=view.active

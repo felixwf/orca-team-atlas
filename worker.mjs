@@ -4,8 +4,12 @@ import {turnLinks} from './lib/turn-links.mjs'
 import {outputs,updateArchive} from './lib/outputs.mjs'
 import {previewFile,revealFile} from './lib/files.mjs'
 import {measure} from './meters/index.mjs'
+import {readFileSync} from 'node:fs'
+import {readProfile,readData} from './lib/profile.mjs'
+import {mergeImports,currentImport} from './lib/imports.mjs'
 
-export const defaults={activity:false,turns:false,usage:false,plans:false,files:false,archive:false,mask:false,navigate:true}
+const {version}=JSON.parse(readFileSync(new URL('./orca-plugin.json',import.meta.url),'utf8'))
+export const defaults={activity:false,turns:false,usage:false,plans:false,files:false,archive:false,mask:false,navigate:true,imports:false,realtime:false}
 const key='team.atlas.settings.v1',archiveKey='team.atlas.closed.v1'
 function preferences(data){
   const settings={...defaults}
@@ -22,24 +26,39 @@ function privateLabels(view){
   view.tasks.forEach((t,i)=>{t.num=null;t.name='事项 '+(i+1)})
   view.files.forEach((f,i)=>{f.name='文件 '+(i+1);f.revision=''})
 }
-export function service(orca,deps={}){
-  let current=null,preferencesSaved,history
+export function service(orca,deps={profile:readProfile,importData:readData}){
+  let current=null,preferencesSaved,history,profile,profileError=false,bound=false
   const capable=orca.grantedCapabilities?.includes('workspace:write')===true
   const load=async()=>{
+    // Recheck the fixed profile on refresh. Losing a roster must never turn
+    // a scoped installation into an unrestricted one.
+    profileError=false
+    try{profile=await deps.profile?.()}catch{profile=null;profileError=true}
+    if(profile)bound=true
+    if(bound&&!profile)profileError=true
+    if(profileError)current=null
     if(preferencesSaved)return
     let data
-    try{data=await orca.storage.get(key)}catch{}
+    let readable=true
+    try{data=await orca.storage.get(key)}catch{readable=false}
+    if(data?.profileBound===true){bound=true;if(!profile)profileError=true}
+    if(profileError)return
     const pins=Object.create(null)
     for(const [i,p] of Object.entries(data?.pins||{}).slice(-1000))if(/^t[a-f0-9]{24}$/.test(i)&&/^p[a-f0-9]{24}$/.test(p))pins[i]=p
-    preferencesSaved={settings:preferences(data?.settings),pins}
+    const settings=preferences(data?.settings??(readable?profile?.defaults:null))
+    if(!profile)settings.imports=false
+    preferencesSaved={settings,pins}
   }
   const state=async()=>{
     await load()
-    const {settings,pins}=preferencesSaved
-    const raw=await (deps.collect||collect)(orca.host,settings)
+    const {settings,pins}=profileError?{settings:{...defaults,navigate:false,mask:true},pins:{}}:preferencesSaved
+    const raw=profileError?{workspaces:[],bots:[],items:[],chats:[],messages:[],workers:[]}:
+      await (deps.collect||collect)(orca.host,settings,deps.query,profile?.botIds)
     const groups=settings.turns?await (deps.turnLinks||turnLinks)(raw.messages):[]
     const graph=build(raw,{groups,pins})
     const view=graph.view
+    view.version=version
+    if(profileError)view.flags.push('profile')
     view.settings=settings
     view.canNavigate=capable
     if(settings.usage){
@@ -49,6 +68,16 @@ export function service(orca,deps={}){
       view.usage={totals:usage.totals,available:usage.available,missing:usage.missing,mixed:usage.mixed}
     }
     const refs=await outputs(graph,settings,deps)
+    if(profile){
+      view.profile={enabled:settings.imports,artifacts:0,plans:0}
+      if(settings.imports&&(settings.plans||settings.files)){
+        try{
+          const data=await deps.importData()
+          const counts=await mergeImports(graph,refs,settings,data,deps)
+          Object.assign(view.profile,counts)
+        }catch{view.flags.push('profile')}
+      }
+    }
     if(settings.archive){
       try{
         if(history===undefined)history=await orca.storage.get(archiveKey)||[]
@@ -65,7 +94,8 @@ export function service(orca,deps={}){
   }
   async function save(input){
     await load()
-    const {settings,pins}=preferencesSaved
+    if(profileError&&input?.reset!==true)return {ok:false}
+    const {settings,pins}=preferencesSaved||{settings:defaults,pins:{}}
     let next
     if(input?.reset===true)next={settings:{...defaults},pins:{}}
     else if(input?.task){
@@ -79,10 +109,14 @@ export function service(orca,deps={}){
     else return {ok:false}
     try{
       if(input.reset===true||!next.settings.archive&&settings.archive){await orca.storage.delete(archiveKey);history=undefined}
-      if(input.reset===true)await orca.storage.delete(key)
+      if(!profile)next.settings.imports=false
+      if(profile)next.profileBound=true
+      if(input.reset===true&&!profile){await orca.storage.delete(key);bound=false}
       else await orca.storage.set(key,next)
       preferencesSaved=next
-      current=null
+      if(current&&!input.reset&&!input.task&&input.settings&&Object.keys(input.settings).length===1&&
+         typeof input.settings.realtime==='boolean')current.view.settings=next.settings
+      else current=null
       return {ok:true}
     }catch{return {ok:false}}
   }
@@ -95,7 +129,7 @@ export function service(orca,deps={}){
   const file=async(input,reveal=false)=>{
     if(!current?.view.settings.files||current.view.settings.mask)return {ok:false}
     const ref=current.refs.get(input?.id)
-    if(!ref)return {ok:false}
+    if(!ref||!(await currentImport(ref)))return {ok:false}
     return reveal?(deps.reveal||revealFile)(ref.root,ref.relative):(deps.preview||previewFile)(ref.root,ref.relative,input?.page)
   }
   return {
