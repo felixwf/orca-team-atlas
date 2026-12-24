@@ -151,6 +151,10 @@ export function service(orca,deps={profile:readProfile,importData:readData}){
 }
 export default function activate(orca){
   for(const [name,fn] of Object.entries(service(orca)))orca.panels.handle(name,async input=>{
-    try{return await fn(input)}catch{return {ok:false}}
+    try{
+      // The desktop panel transport accepts JSON only. In particular, some
+      // stages and file records legitimately lack a linked task.
+      return JSON.parse(JSON.stringify(await fn(input)))
+    }catch{return {ok:false}}
   })
 }

@@ -68,6 +68,8 @@ test('Local import joins exact workspaces, deduplicates current files, and keeps
   assert.equal(a.stages[0].owners.length,2)
   assert.equal(a.stages[0].actor,actor)
   assert.equal(a.stages[1].state,'active')
+  assert.equal(a.stages[1].task,null)
+  assert.deepEqual(JSON.parse(JSON.stringify(a.stages)),a.stages)
   assert.equal(b.stages.length,0)
   assert.equal(b.members.filter(id=>id===actor).length,1)
   const json=JSON.stringify(graph.view)
