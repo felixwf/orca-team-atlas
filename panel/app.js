@@ -192,13 +192,18 @@ function files(p,items){
       e.preventDefault()
       if(demo||source.settings.mask)return tell('演示或匿名模式下已停用定位')
       menu?.remove()
-      menu=action(document.body,'在 Finder 中显示',async()=>{
+      menu=div(document.body,'context')
+      const finder=action(menu,'在 Finder 中显示',async()=>{
         menu?.remove();menu=null
         try{if((await request('reveal',{id:f.id})).ok)return}catch{}
         tell('当前文件无法定位')
-      },'context')
+      })
+      if(f.quickLook)action(menu,'快速查看',()=>{
+        menu?.remove();menu=null
+        window.atlasReader.open(f,x,true)
+      })
       place(menu,e)
-      menu.focus()
+      finder.focus()
     }
   }
 }
@@ -534,7 +539,7 @@ function options(e){
       ['usage','用量估算','读取本机模型计量记录和日志，按已确认回合计算。'],
       ...(profile?[['imports','导入本机资料','按下方开关显示独立配置中的计划和成果。关闭后保留原始资料。']]:[]),
       ['plans','项目计划','读取各项目根目录的 team-atlas.json。'],
-      ['files','成果文件','核对事项和计划引用的文件，可预览或在 Finder 中显示。'],
+      ['files','成果文件','单击优先在 Orca 打开。右键可在 Finder 中显示，部分格式支持快速查看。'],
       ['archive','自动归档','保留已完成事项的标识和时间，最长 90 天。关闭即清除。']
     ]){
       const line=el(x,'label','row setting')

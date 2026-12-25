@@ -35,15 +35,18 @@
   view.tabIndex=0
 
   function close(){
-    if(!dialog.open)return
+    if(!file)return
     ++serial
-    dialog.close()
+    loading=false
+    const visible=dialog.open
+    if(visible)dialog.close()
     view.replaceChildren()
     file=null
     name.textContent=''
     name.removeAttribute('title')
     hint.textContent=''
-    if(trigger?.isConnected)trigger.focus({preventScroll:true})
+    trigger?.removeAttribute('aria-busy')
+    if(visible&&trigger?.isConnected)trigger.focus({preventScroll:true})
     trigger=null
   }
   function zoom(n){
@@ -88,15 +91,21 @@
       return canvas
     }finally{image.close()}
   }
-  async function load(n){
+  async function load(n,initial=false){
     if(!file||n<1||n>pages)return
     const version=++serial
     loading=true
     hint.textContent='正在读取本机文件…'
     controls()
     try{
-      const data=await window.orca.plugin.request('preview',{id:file.id,page:n},{timeoutMs:10000})
+      const params={id:file.id,page:n}
+      if(initial){
+        params.open=true
+        if(file.quickLook)params.quickLook=true
+      }
+      const data=await window.orca.plugin.request('preview',params,{timeoutMs:15000})
       if(version!==serial)return
+      if(initial&&data?.ok&&(data.opened==='orca'||data.opened==='quicklook'))return close()
       if(!data?.ok){hint.textContent=data?.reason||'此文件暂时无法预览。';return}
       const node=data.kind==='pdf'?await bitmap(data):textDocument(data)
       if(version!==serial)return
@@ -105,24 +114,29 @@
       view.scrollLeft=0
       page=n
       pages=data.pages
-      hint.textContent=data.kind==='pdf'?'PDF · 静态页面':data.kind==='docx'?'Word · 仅正文，按长度分页':'文本 · 按长度分页，链接已停用'
+      hint.textContent=data.kind==='pdf'?'PDF · 静态页面':data.kind==='docx'?'Word · 仅正文，按长度分页':
+        ['html','htm'].includes(data.kind)?'HTML · 仅显示源码':'文本 · 按长度分页，链接已停用'
     }catch{if(version===serial)hint.textContent='暂时无法读取文件，请稍后重试。'}
     finally{
-      if(version===serial){loading=false;controls()}
+      if(version===serial){
+        loading=false
+        trigger?.removeAttribute('aria-busy')
+        controls()
+        if(!dialog.open){dialog.showModal();exit.focus({preventScroll:true})}
+      }
     }
   }
-  function open(item,source){
-    if(!item?.id)return
-    file={id:item.id}
+  function open(item,source,quickLook=false){
+    if(!item?.id||loading||dialog.open)return
+    file={id:item.id,quickLook}
     trigger=source
+    trigger?.setAttribute('aria-busy','true')
     page=pages=1
     zoom(100)
     name.textContent=item.name||'文件预览'
     name.title=name.textContent
     view.replaceChildren()
-    if(!dialog.open)dialog.showModal()
-    exit.focus({preventScroll:true})
-    void load(1)
+    void load(1,true)
   }
   dialog.addEventListener('cancel',e=>{e.preventDefault();close()})
   dialog.addEventListener('keydown',e=>{
@@ -132,5 +146,5 @@
     if(!loading&&e.key==='ArrowRight')void load(page+1)
   })
   for(const type of ['pointerdown','click','wheel'])dialog.addEventListener(type,e=>e.stopPropagation())
-  window.atlasReader=Object.freeze({open,close,isOpen:()=>dialog.open})
+  window.atlasReader=Object.freeze({open,close,isOpen:()=>dialog.open||loading})
 })()

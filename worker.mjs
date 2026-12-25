@@ -2,7 +2,7 @@ import {collect,openTarget,workspaceIndex,followProject} from './lib/local.mjs'
 import {build} from './lib/graph.mjs'
 import {turnLinks} from './lib/turn-links.mjs'
 import {outputs,updateArchive} from './lib/outputs.mjs'
-import {previewFile,revealFile} from './lib/files.mjs'
+import {openArtifact,previewFile,revealFile,supportsQuickLook} from './lib/files.mjs'
 import {measure} from './meters/index.mjs'
 import {readFileSync} from 'node:fs'
 import {readProfile,readData} from './lib/profile.mjs'
@@ -90,6 +90,7 @@ export function service(orca,deps={profile:readProfile,importData:readData}){
       }catch{view.flags.push('storage')}
     }
     if(settings.mask)privateLabels(view)
+    else for(const f of view.files)if(!f.unavailable&&supportsQuickLook(f.kind))f.quickLook=true
     current={view,refs,routes:graph.routes,index:workspaceIndex(raw,graph.workspaces)}
     return view
   }
@@ -128,10 +129,23 @@ export function service(orca,deps={profile:readProfile,importData:readData}){
     return r
   }
   const file=async(input,reveal=false)=>{
-    if(!current?.view.settings.files||current.view.settings.mask)return {ok:false}
-    const ref=current.refs.get(input?.id)
-    if(!ref||!(await currentImport(ref)))return {ok:false}
-    return reveal?(deps.reveal||revealFile)(ref.root,ref.relative):(deps.preview||previewFile)(ref.root,ref.relative,input?.page)
+    const snapshot=current
+    if(!snapshot?.view.settings.files||snapshot.view.settings.mask)return {ok:false}
+    const ref=snapshot.refs.get(input?.id)
+    if(!ref)return {ok:false}
+    const valid=async()=>await currentImport(ref)&&current===snapshot
+    if(!await valid())return {ok:false,reason:'文件或项目已更改，请刷新后重试。'}
+    if(reveal)return (deps.reveal||revealFile)(ref.root,ref.relative)
+    if(input.open===true){
+      if(input.page!==1)return {ok:false}
+      const file=snapshot.view.files.find(f=>f.id===input.id)
+      if(!file||file.unavailable)return {ok:false}
+      const project=snapshot.view.projects.find(p=>p.id===file.project)
+      const target=capable&&project?snapshot.routes.get(project.ref):null
+      return openArtifact(ref,{host:orca.host,target,navigate:snapshot.view.settings.navigate,valid,
+        quickOnly:input.quickLook===true,quick:deps.quick})
+    }
+    return deps.preview?deps.preview(ref.root,ref.relative,input.page):previewFile(ref.root,ref.relative,input.page,true)
   }
   return {
     snapshot:serial(async()=>{try{return await state()}catch{current=null;return {ok:false}}}),configure:serial(save),
