@@ -79,6 +79,98 @@ function fixture({write=true}={}){
   return {api,raw,orca,db,context,deps,requests,calls,actions,configure}
 }
 
+function paged(f,read){
+  const query=async args=>{
+    if(args[1]!=='worker-list'&&args[1]!=='item')return f.deps.query(args)
+    const base=args[1]==='worker-list'?['orchestration','worker-list','--full','--limit','100']:
+      ['bot','item','list','--bot',bot.name,'--all','--limit','100']
+    assert.deepEqual(args.slice(0,base.length),base)
+    const tail=args.slice(base.length)
+    if(tail.length){assert.equal(tail[0],'--cursor');assert.equal(tail.length,2)}
+    return read(args[1],tail[1])
+  }
+  f.deps.collect=(h,s)=>collect(h,s,query)
+}
+test('a second dispatch page and a second item page restore location and let the archive advance',async()=>{
+  const f=fixture()
+  await f.configure({activity:true,archive:true})
+  const dispatch={dispatchId:'later',resource:{worktreeId:'fog-b'}}
+  const item={...work,links:[{kind:'dispatch',ref:'later'}]}
+  const calls=[]
+  paged(f,(key,cursor)=>{
+    calls.push([key,cursor])
+    if(key==='item')return cursor?{items:[item],nextCursor:null}:{items:[],nextCursor:'item-pointer'}
+    return cursor?{workers:[dispatch],page:{hasMore:false,nextCursor:null}}:
+      {workers:Array.from({length:100},(_,i)=>({dispatchId:'first-'+i})),page:{hasMore:true,nextCursor:'worker-pointer'}}
+  })
+  const v=await f.api.snapshot()
+  assert.deepEqual(calls,[['worker-list',undefined],['worker-list','worker-pointer'],['item',undefined],['item','item-pointer']])
+  assert.deepEqual(v.flags,[])
+  assert.equal(v.gaps,undefined)
+  assert.equal(v.tasks[0].project,v.projects[0].id)
+  assert.deepEqual(v.tasks[0].locations,[v.projects[1].id])
+  assert.equal(f.db.size,2)
+  assert.doesNotMatch(JSON.stringify(v),/worker-pointer|item-pointer|first-99/)
+})
+test('a broken continuation preserves the first page, stops safely and retries next refresh',async()=>{
+  for(const [reason,next] of [
+    ['read',()=>{throw Error('private diagnostic')}],
+    ['cursor',()=>({workers:[],page:{hasMore:true,nextCursor:'opaque-page'}})],
+    ['cursor',()=>({workers:[],hasMore:true})],
+    ['limit',n=>({workers:[],nextCursor:'more-'+n})]
+  ]){
+    const f=fixture()
+    await f.configure({activity:true,archive:true})
+    let count=0,recovered=false
+    paged(f,(key,cursor)=>{
+      if(key==='item')return {items:[{...work,links:[{kind:'dispatch',ref:'link'}]}]}
+      count++
+      if(!cursor)return {workers:[{dispatchId:'link',resource:{worktreeId:'fog-b'}}],page:{hasMore:true,nextCursor:'opaque-page'}}
+      if(recovered)return {workers:[],page:{hasMore:false,nextCursor:'unused'}}
+      return next(count)
+    })
+    const v=await f.api.snapshot()
+    assert.deepEqual(v.flags,['partial'])
+    assert.deepEqual(v.gaps,[{source:'workers',reason}])
+    assert.equal(count,reason==='limit'?20:2)
+    assert.deepEqual(v.tasks[0].locations,[v.projects[1].id])
+    assert.doesNotMatch(JSON.stringify(v),/opaque-page|private diagnostic/)
+    assert.equal(f.db.size,1)
+    recovered=true
+    assert.deepEqual((await f.api.snapshot()).flags,[])
+    assert.equal(f.db.size,2)
+  }
+})
+test('stable overlap is counted once and inconsistent overlap cannot claim either project',async()=>{
+  for(const conflict of [false,true]){
+    const f=fixture()
+    await f.configure({activity:true})
+    paged(f,(key,cursor)=>{
+      const place=cursor&&conflict?'fog-b':'fog-a'
+      const nextCursor=cursor?null:'next'
+      if(key==='item')return {items:[{...work,workspaceId:place}],nextCursor}
+      return {workers:[{dispatchId:'retained',resource:{worktreeId:place}}],page:{nextCursor}}
+    })
+    const v=await f.api.snapshot()
+    assert.equal(v.tasks.length,conflict?0:1)
+    assert.deepEqual(v.flags,conflict?['partial']:[])
+    if(conflict)assert.deepEqual(v.gaps.map(g=>g.source).sort(),['items','workers'])
+  }
+})
+test('an unpaged inbox reports only a confirmed overflow and never sends a cursor',async()=>{
+  for(const extra of [0,1]){
+    const raw=await collect(null,{activity:true},async args=>{
+      if(args[1]==='inbox'){
+        assert.deepEqual(args,['orchestration','inbox','--full','--limit','2049'])
+        return {messages:Array(2048+extra).fill({})}
+      }
+      return {bots:[],worktrees:[],workers:[]}
+    })
+    assert.equal(raw.messages.length,2048)
+    assert.deepEqual(raw.gaps,extra?[{source:'messages',reason:'limit'}]:[])
+  }
+})
+
 test('Panel exposes only named RPCs and defaults to local discovery',async()=>{
   const f=fixture(),methods=[]
   activate({...f.orca,panels:{handle:name=>methods.push(name)}})

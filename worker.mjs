@@ -58,6 +58,7 @@ export function service(orca,deps={profile:readProfile,importData:readData}){
     const graph=build(raw,{groups,pins})
     const view=graph.view
     view.version=version
+    if(raw.gaps?.length)view.gaps=raw.gaps
     if(profileError)view.flags.push('profile')
     view.settings=settings
     view.canNavigate=capable

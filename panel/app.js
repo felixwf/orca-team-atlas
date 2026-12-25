@@ -577,8 +577,17 @@ function render(){
       items.forEach(t=>taskLink(x,t))
     }),cls)
   }
-  if(view.flags.length)action(app,'部分数据不可用 · 查看原因',e=>show(e,'数据范围',x=>{
-    for(const f of view.flags)note(x,({profile:'部分本机资料无法导入。请检查独立配置和数据文件的格式、权限与项目归属。',partial:'已达本次读取上限。',storage:'无法更新插件存储。',ambiguous:'存在同名 Bot，已跳过不明确的查询。',worktrees:'未读取到 Orca CLI 工作区，请检查安装位置。',bots:'未读取到 Bot 清单。'})[f]||'部分协作记录暂时不可用。')
+  if(view.flags.length)action(app,view.flags.includes('partial')?'全局记录未读全 · 查看原因':'部分数据不可用 · 查看原因',e=>show(e,'数据范围',x=>{
+    const sources={host:'工作区状态',worktrees:'工作区清单',bots:'Bot 清单',messages:'协作消息',workers:'调度记录',items:'Bot 事项',chats:'Bot 会话',activity:'Bot 事项和会话'}
+    const reasons={limit:'超过单次刷新范围',time:'读取超时',cursor:'无法继续翻页',read:'后续页面读取失败',changed:'翻页时记录有变动，已跳过冲突项'}
+    for(const f of view.flags){
+      if(f==='partial'){
+        note(x,'以下提示覆盖所有工作区，当前项目的数据可能已齐全。')
+        for(const g of view.gaps||[])note(x,(sources[g.source]||'协作记录')+' · '+(reasons[g.reason]||'未读全'))
+        if(view.gaps?.some(g=>g.source==='workers'))note(x,'部分事项可能缺少执行位置。')
+        if(view.settings.archive)note(x,'已保留原归档，记录读全后自动恢复写入。')
+      }else note(x,({profile:'部分本机资料无法导入。请检查独立配置和数据文件的格式、权限与项目归属。',storage:'无法更新插件存储。',ambiguous:'存在同名 Bot，已跳过不明确的查询。',worktrees:'未读取到 Orca CLI 工作区，请检查安装位置。',bots:'未读取到 Bot 清单。'})[f]||(sources[f]||'部分协作记录')+'暂时不可用。')
+    }
   }),'warn')
   if(!view.settings.activity){
     const splash=div(app,'welcome')

@@ -18,13 +18,13 @@ function node(tagName){
     click(){this.onclick?.({currentTarget:this,stopPropagation(){}})}
   }
 }
-async function mount({profile=true,mask=false,files=[],flags=[]}={}){
+async function mount({profile=true,mask=false,files=[],flags=[],gaps=[]}={}){
   const calls=[],previews=[]
   const view={
     version:'2.3.4',settings:{mask,imports:profile,activity:true,files:true,plans:true,realtime:true},
     profile:profile?{enabled:true,plans:17,artifacts:87}:undefined,
     projects:[{id:'sky',name:'Sky',stages:[],members:['owl']}],
-    active:'sky',tasks:[],flags,events:[],files,
+    active:'sky',tasks:[],flags,gaps,events:[],files,
     people:[{id:'owl',name:'Owl',state:'idle'}]
   }
   const elements={app:node('main'),pop:node('section'),toast:node('div')}
@@ -66,6 +66,14 @@ test('incomplete data is signaled in the workspace and in settings',async()=>{
   assert.match(text(pop),/部分本机资料无法导入/)
   all(app).find(x=>x.id==='settings').click()
   assert.match(text(pop),/本机资料待核对/)
+})
+test('only a real gap shows global scope, source, impact and reason',async()=>{
+  const clean=await mount()
+  assert.doesNotMatch(text(clean.app),/全局记录未读全|部分数据不可用/)
+  const {app,pop}=await mount({mask:true,flags:['partial'],gaps:[{source:'workers',reason:'read'},{source:'items',reason:'time'}]})
+  assert.match(text(app),/全局记录未读全/)
+  find(app,'warn')[0].click()
+  assert.match(text(pop),/所有工作区.*调度记录 · 后续页面读取失败.*Bot 事项 · 读取超时.*执行位置/)
 })
 test('the timeline restores its preference and switches without reloading the graph',async()=>{
   const {app,calls}=await mount()
