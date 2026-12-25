@@ -18,7 +18,7 @@ function node(tagName){
     click(){this.onclick?.({currentTarget:this,stopPropagation(){}})}
   }
 }
-async function mount({profile=true,mask=false,files=[],flags=[],gaps=[]}={}){
+async function mount({profile=true,mask=false,files=[],flags=[],gaps=[],navigation=false}={}){
   const calls=[],previews=[]
   const view={
     version:'2.3.4',settings:{mask,imports:profile,activity:true,files:true,plans:true,realtime:true},
@@ -27,21 +27,60 @@ async function mount({profile=true,mask=false,files=[],flags=[],gaps=[]}={}){
     active:'sky',tasks:[],flags,gaps,events:[],files,
     people:[{id:'owl',name:'Owl',state:'idle'}]
   }
+  const pending=new Map()
+  let timer=0
+  if(navigation){
+    view.settings.navigate=true
+    view.canNavigate=true
+    view.people[0].ref='generic'
+    view.people.push({id:'other',name:'Other',state:'idle',ref:'second'})
+    view.projects[0].members.push('other')
+    view.projects[0].links={owl:'scoped'}
+    view.events=[{from:'owl',to:'other',source:'sender',target:'receiver',project:'sky',at:Date.now()-500,type:'handoff'}]
+  }
   const elements={app:node('main'),pop:node('section'),toast:node('div')}
   const document={getElementById:id=>elements[id]||all(elements.app).find(x=>x.id===id),createElement:node,createElementNS:(_,t)=>node(t),addEventListener(){}}
   const orca={on(){},plugin:{request:async(op,input)=>{
     calls.push({op,input:structuredClone(input)})
     if(op==='snapshot')return structuredClone(view)
+    if(op==='navigate')return {ok:true}
     if(op==='follow')return {project:view.active}
     if(op==='configure'){Object.assign(view.settings,input.settings);return {ok:true}}
     throw Error('Unexpected operation')
   }}}
   const window={orca,addEventListener(){},scrollTo(){},atlasReader:{isOpen:()=>false,open:f=>previews.push(f.id)}}
   runInNewContext(script,{document,window,scrollY:0,innerWidth:500,innerHeight:800,Option:class{},
-    setTimeout(){},clearTimeout(){},setInterval(){}})
+    setTimeout(fn){pending.set(++timer,fn);return timer},clearTimeout(id){pending.delete(id)},setInterval(){}})
   await tick()
-  return {...elements,calls,previews}
+  const flush=()=>{for(const fn of pending.values())fn();pending.clear()}
+  return {...elements,calls,previews,flush}
 }
+test('single clicks inspect without leaving the project, double clicks open only the requested conversation',async()=>{
+  const f=await mount({navigation:true,files:[{actor:'owl',project:'sky',kind:'md',id:'file',name:'Plan'}]})
+  const targets=[find(f.app,'node')[0],find(f.app,'track')[0],...find(f.app,'marker')]
+  const routes=()=>f.calls.filter(c=>c.op==='navigate').map(c=>c.input.ref)
+  assert.equal(targets.length,4)
+  const event=(currentTarget,detail)=>({currentTarget,detail,clientX:60,clientY:60,stopPropagation(){},preventDefault(){}})
+  for(const button of targets){
+    button.onclick(event(button,1))
+    f.flush()
+    assert.equal(f.pop.hidden,false)
+    if(button===targets[0])find(f.pop,'file')[0].click()
+    find(f.pop,'icon')[0].click()
+  }
+  assert.deepEqual(routes(),[])
+  assert.deepEqual(f.previews,['file'])
+  for(const button of targets){
+    button.onclick(event(button,1))
+    button.onclick(event(button,2))
+    await button.ondblclick(event(button,2))
+    f.flush()
+    assert.equal(f.pop.hidden,true)
+  }
+  assert.deepEqual(routes(),['scoped','scoped','sender','receiver'])
+  targets[1].onkeydown({...event(targets[1],0),key:'Enter',shiftKey:true})
+  assert.deepEqual(routes(),['scoped','scoped','sender','receiver','scoped'])
+})
 test('configuration shows the package version and opt-in local data, limiting details in anonymous mode',async()=>{
   for(const flags of [{profile:false},{mask:true},{}]){
     const {app,pop,calls}=await mount(flags)

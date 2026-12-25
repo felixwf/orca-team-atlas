@@ -6,7 +6,7 @@ const connected=typeof window.orca?.plugin?.request==='function'
 const request=(op,input={})=>window.orca.plugin.request(op,input,{timeoutMs:40000})
 let demo=!connected,source=null,project,selection,follow=true,busy=false,real=false,zoom=1,menu,lastToast
 let charts,dirty=false,refreshList=false,focused,resize,followTimer,updated,epoch=0
-let scaleSave=0
+let scaleSave=0,pendingDetail=null
 const getPerson=id=>source.people.find(a=>a.id===id)
 const getProject=id=>source.projects.find(a=>a.id===id)
 const who=id=>getPerson(id)?.name||'未指定'
@@ -58,6 +58,7 @@ function tell(text){
   lastToast=setTimeout(()=>toast.hidden=true,3500)
 }
 function close(){
+  cancelDetail()
   menu?.remove();menu=null;pop.hidden=true;pop.replaceChildren()
   if(focused?.isConnected)focused.focus({preventScroll:true})
   focused=null
@@ -98,12 +99,56 @@ function progress(p,n){
   div(x,'').style.width=Math.min(100,Math.max(0,n||0))+'%'
 }
 async function go(ref){
-  if(!ref||demo||source.settings.mask||!source.settings.navigate||!source.canNavigate)return
+  if(!canGo(ref))return false
   try{
     const r=await request('navigate',{ref})
-    if(r.ok){if(r.home)tell('未定位专属对话，已打开该 Bot 的主页');return}
+    if(r.ok){if(r.home)tell('未定位专属对话，已打开该 Bot 的主页');return true}
   }catch{}
   tell('无法安全定位目标，仅显示详情')
+  return false
+}
+function canGo(ref){
+  return !!(ref&&!demo&&source&&!source.settings.mask&&source.settings.navigate&&source.canNavigate)
+}
+function cancelDetail(){
+  if(pendingDetail!==null)clearTimeout(pendingDetail)
+  pendingDetail=null
+}
+// Keep the hit target stable until the second click. A popup can cover the
+// target in a narrow sidebar. DOM event.currentTarget expires after dispatch.
+function inspectAction(parent,actor,ref,draw,cls,label){
+  const enabled=canGo(ref)
+  const target=actor.project?'工作区':'对话'
+  const hint=enabled?' · 双击打开'+target+'（Shift+Enter）':''
+  const button=action(parent,'',e=>{
+    cancelDetail()
+    if(!enabled||!e.detail)return draw(e)
+    if(e.detail>1)return
+    const at={currentTarget:button,detail:e.detail,clientX:e.clientX,clientY:e.clientY}
+    pendingDetail=setTimeout(()=>{
+      pendingDetail=null
+      if(button.isConnected!==false)draw(at)
+    },300)
+  },cls,label+' · 单击查看详情'+hint)
+  if(enabled){
+    const jump=async e=>{
+      e.preventDefault()
+      e.stopPropagation()
+      cancelDetail()
+      if(!pop.hidden)close()
+      const at={currentTarget:button,detail:e.detail,clientX:e.clientX,clientY:e.clientY}
+      if(!await go(ref)&&button.isConnected!==false&&pop.hidden&&!window.atlasReader.isOpen()&&pendingDetail===null)draw(at)
+    }
+    button.addEventListener('dblclick',jump)
+    button.addEventListener('keydown',e=>{
+      if(e.key==='Enter'&&e.shiftKey){
+        e.preventDefault()
+        if(!e.repeat)void jump(e)
+      }
+    })
+    button.setAttribute('aria-keyshortcuts','Shift+Enter')
+  }
+  return button
 }
 function files(p,items){
   if(!items.length)return
@@ -181,7 +226,7 @@ function taskLink(p,t){
 function different(t){
   return t.project&&t.locations.some(k=>k!==t.project)
 }
-function actorInfo(e,a,p=project,ref){
+function actorInfo(e,a,p=project){
   show(e,a.name,x=>{
     const line=div(x,'row')
     logo(line,a)
@@ -196,14 +241,15 @@ function actorInfo(e,a,p=project,ref){
         div(x,'highlight',s.name+' · '+(s.progress==null?'进行中':fraction(s.progress)))
         progress(x,s.progress)
       }
-    }else{
+    }
+    files(x,outputs)
+    if(!outputs.length)note(x,source.settings.files?'暂无可核对的成果文件':'可在设置中开启成果文件')
+    if(!p){
       for(const q of source.projects.filter(q=>q.members.includes(a.id))){
         const r=total(a.id,q)
         action(x,q.name+(r?' · '+tokens(r.tokens)+' · '+costs(r):'')+' ›',()=>switchTo(q.id),'item')
       }
     }
-    files(x,outputs)
-    if(!outputs.length)note(x,source.settings.files?'暂无可核对的成果文件':'可在设置中开启成果文件')
     if(tasks.length){
       el(x,'h4','','负责事项 · '+tasks.length)
       tasks.forEach(t=>taskLink(x,t))
@@ -211,7 +257,6 @@ function actorInfo(e,a,p=project,ref){
     const older=(source.history||[]).filter(t=>t.actor===a.id&&(!p||t.project===p.id))
     if(older.length)note(x,'另有 '+older.length+' 条已归档记录，仅保留标识与时间。')
   })
-  go(ref||p?.links?.[a.id]||a.ref)
 }
 function stageInfo(e,s){
   show(e,s.name,x=>{
@@ -290,7 +335,7 @@ function net(box,actors,events){
   }
   for(const b of actors){
     const {x,y}=positions.get(b.id)
-    const node=action(plane,'',e=>actorInfo(e,b),'node '+(b.project?'central ':'')+b.state,b.name+' · '+(b.paused?'已暂停':state(b.state)))
+    const node=inspectAction(plane,b,project?.links?.[b.id]||b.ref,e=>actorInfo(e,b),'node '+(b.project?'central ':'')+b.state,b.name+' · '+(b.paused?'已暂停':state(b.state)))
     node.style.left=x+'px';node.style.top=y+'px'
     const mark=logo(node,b)
     if(b.state!=='idle')el(mark,'i',b.state)
@@ -335,7 +380,7 @@ function history(box,actors,events){
   const position=new Map()
   for(const [i,a] of rows.entries()){
     position.set(a.id,i*line+line/2+31)
-    const row=action(names,'',e=>actorInfo(e,a),'track',a.name)
+    const row=inspectAction(names,a,project?.links?.[a.id]||a.ref,e=>actorInfo(e,a),'track',a.name)
     logo(row,a)
     const text=div(row,'grow')
     el(text,'strong','',a.project?'项目 AI':a.name)
@@ -376,7 +421,7 @@ function history(box,actors,events){
       svg(layer,'path',{d,class:'branch '+(weight?'':'unmeasured ')+(e.type==='status'?'reply':''),'stroke-width':weight?1+Math.pow(weight/high,.7)*9:1.6})
       for(const [id,left,y,ref] of [[e.from,x,a,e.source],[e.to,x+30,b,e.target]]){
         const actor=getPerson(id)
-        const marker=action(area,'',ev=>{
+        const marker=inspectAction(area,actor,ref||actor.ref,ev=>{
           show(ev,who(e.from)+' → '+who(e.to),x=>{
             note(x,clock(e.at,true)+' · '+kind(e.type))
             if(source.settings.usage)note(x,weight?'发送回合 · '+tokens(weight)+' tokens，整回合只累计一次':'发送回合用量待核')
@@ -385,9 +430,8 @@ function history(box,actors,events){
               taskLink(x,t)
               files(x,source.files.filter(f=>f.task===t.id))
             }
-            action(x,'查看 '+actor.name+' 的项目成果 ›',ee=>actorInfo(ee,actor,project,ref),'item')
+            action(x,'查看 '+actor.name+' 的项目成果 ›',ee=>actorInfo(ee,actor,project),'item')
           })
-          go(ref||actor.ref)
         },'marker '+(id===e.to?'arrival':''),actor.name+' · '+kind(e.type)+' · '+clock(e.at,true))
         marker.style.left=left+'px';marker.style.top=y+'px'
         if(actor.state==='working'&&last.get(id)===e.id)marker.classList.add('live')
@@ -484,7 +528,7 @@ function options(e){
     note(x,'偏好保存在当前插件中。项目资料仅在本机处理。')
     for(const [key,title,info] of [
       ['mask','匿名展示','隐藏名称并停用文件打开和对话跳转。时间、数量、关系仍可见。'],
-      ['navigate','点击联动','点击项目或成员时打开对应工作区或已有对话。'],
+      ['navigate','点击联动','选择项目时切换工作区。单击角色或时序节点看详情，双击或按 Shift+Enter 打开对应对话或工作区。'],
       ['activity','协作记录','读取本机事项、会话索引、交接和调度记录。'],
       ['turns','跨会话归属','核对本机 Orca 回合时间与交接回执。'],
       ['usage','用量估算','读取本机模型计量记录和日志，按已确认回合计算。'],
@@ -603,7 +647,7 @@ function render(){
 // A background refresh cannot dismiss details, change an open preview or
 // replace a picker while the user is choosing an entry.
 function interacting(){
-  return !pop.hidden||window.atlasReader.isOpen()||document.activeElement?.tagName==='SELECT'
+  return pendingDetail!==null||!pop.hidden||window.atlasReader.isOpen()||document.activeElement?.tagName==='SELECT'
 }
 async function reload(reconciling=false){
   if(busy||window.atlasReader.isOpen())return
@@ -656,6 +700,7 @@ async function sync(canReload=true){
   }catch{}
 }
 document.addEventListener('pointerdown',e=>{
+  cancelDetail()
   if(!menu?.contains(e.target)){menu?.remove();menu=null}
   if(!pop.hidden&&!pop.contains(e.target)&&!menu&&!window.atlasReader.isOpen())close()
 })
@@ -665,6 +710,7 @@ document.addEventListener('keydown',e=>{
   }
 })
 window.addEventListener('resize',()=>{
+  cancelDetail()
   clearTimeout(resize)
   resize=setTimeout(()=>{
     if(window.atlasReader.isOpen())return
